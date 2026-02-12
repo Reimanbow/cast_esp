@@ -1,0 +1,3 @@
+[submodule "components/cast_protocol"]
+	path = components/cast_protocol
+	url = https://github.com/Reimanbow/cast_protocol.git
