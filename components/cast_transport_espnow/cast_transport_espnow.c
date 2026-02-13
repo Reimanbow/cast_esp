@@ -3,6 +3,8 @@
  * @brief ESP-NOW トランスポート層の実装
  */
 #include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "cast_transport_espnow.h"
 #include "esp_now.h"
 #include "esp_wifi.h"
@@ -17,14 +19,16 @@ static const char *TAG = "espnow_tp";
 static uint8_t  s_target_mac[ESP_NOW_ETH_ALEN];
 static void   (*s_protocol_recv_cb)(const uint8_t *data, size_t len);
 static volatile bool    s_peer_added;
-static volatile bool    s_send_done = true;
-static int16_t  s_last_rssi;
+static SemaphoreHandle_t s_send_sem;
+static int16_t  s_last_rssi = -127;
 
 /* ---------- ESP-NOW コールバック ---------- */
 
 static void espnow_recv_cb(const esp_now_recv_info_t *info,
                             const uint8_t *data, int len)
 {
+    ESP_LOGI(TAG, "recv %d bytes from " MACSTR,
+             len, MAC2STR(info->src_addr));
     if (info && info->rx_ctrl) {
         s_last_rssi = info->rx_ctrl->rssi;
     }
@@ -36,7 +40,7 @@ static void espnow_recv_cb(const esp_now_recv_info_t *info,
 static void espnow_send_cb(const uint8_t *mac_addr,
                             esp_now_send_status_t status)
 {
-    s_send_done = true;
+    xSemaphoreGive(s_send_sem);
     if (status != ESP_NOW_SEND_SUCCESS) {
         ESP_LOGW(TAG, "send failed");
     }
@@ -46,8 +50,17 @@ static void espnow_send_cb(const uint8_t *mac_addr,
 
 static esp_err_t tp_send(const uint8_t *data, size_t len)
 {
-    s_send_done = false;
-    return esp_now_send(s_target_mac, data, len);
+    /* 前回の送信完了を待つ（最大 1000ms） */
+    if (xSemaphoreTake(s_send_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        ESP_LOGW(TAG, "send timeout");
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_err_t ret = esp_now_send(s_target_mac, data, len);
+    if (ret != ESP_OK) {
+        xSemaphoreGive(s_send_sem);
+    }
+    return ret;
 }
 
 static size_t tp_get_mtu(void)
@@ -67,7 +80,7 @@ static bool tp_is_connected(void)
 
 static bool tp_is_ready(void)
 {
-    return s_send_done;
+    return uxSemaphoreGetCount(s_send_sem) > 0;
 }
 
 static esp_err_t tp_set_recv_callback(void (*cb)(const uint8_t *data, size_t len))
@@ -90,7 +103,6 @@ esp_err_t cast_espnow_wifi_init(void)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -98,7 +110,17 @@ esp_err_t cast_espnow_wifi_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "WiFi STA started");
+    ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
+
+    /* チャンネル設定を確認 */
+    uint8_t primary;
+    wifi_second_chan_t second;
+    esp_wifi_get_channel(&primary, &second);
+    ESP_LOGI(TAG, "Actual channel: %d", primary);
+
+    uint8_t my_mac[6];
+    esp_read_mac(my_mac, ESP_MAC_WIFI_STA);
+    ESP_LOGI(TAG, "WiFi STA started  ch=1  MAC=" MACSTR, MAC2STR(my_mac));
     return ESP_OK;
 }
 
@@ -106,6 +128,10 @@ esp_err_t cast_espnow_wifi_init(void)
 
 cast_transport_interface_t *cast_transport_espnow_init(const uint8_t *peer_mac)
 {
+    /* セマフォ作成（初期値: 送信可能） */
+    s_send_sem = xSemaphoreCreateBinary();
+    xSemaphoreGive(s_send_sem);
+
     /* ESP-NOW 初期化 */
     esp_err_t ret = esp_now_init();
     if (ret != ESP_OK) {
@@ -120,7 +146,7 @@ cast_transport_interface_t *cast_transport_espnow_init(const uint8_t *peer_mac)
     memcpy(s_target_mac, peer_mac, ESP_NOW_ETH_ALEN);
 
     esp_now_peer_info_t peer = {
-        .channel = 0,
+        .channel = 1,
         .ifidx   = ESP_IF_WIFI_STA,
         .encrypt = false,
     };
