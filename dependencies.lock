@@ -55,6 +55,6 @@ direct_dependencies:
 - espressif/esp32-camera
 - espressif/log_router
 - idf
-manifest_hash: 21d3304df85a4bc13657793c5862ff4e7e84010ee4f753c5d53dee82a92c1b55
+manifest_hash: e4cda6a9c1b347c0b6d3e6e15236c4e1808bb4f89efad56a1a4f14b6142665b2
 target: esp32s3
 version: 2.0.0
