@@ -11,6 +11,9 @@
 
 #if CONFIG_DEVICE_ROLE_SENDER
 #include "camera_driver.h"
+#else
+#include "driver/gpio.h"
+#define LED_GPIO GPIO_NUM_1
 #endif
 
 static const char *TAG = "main";
@@ -131,6 +134,34 @@ static void sender_loop(cast_transport_interface_t *tp)
 /* ========== 受信側 ========== */
 #if CONFIG_DEVICE_ROLE_RECEIVER
 
+static TimerHandle_t s_led_timer;
+
+static void led_off_callback(TimerHandle_t timer)
+{
+    gpio_set_level(LED_GPIO, 0);
+}
+
+static void led_init(void)
+{
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << LED_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io_conf);
+    gpio_set_level(LED_GPIO, 0);
+
+    s_led_timer = xTimerCreate("led_off", pdMS_TO_TICKS(3000), pdFALSE, NULL, led_off_callback);
+}
+
+static void led_blink_3s(void)
+{
+    gpio_set_level(LED_GPIO, 1);
+    xTimerReset(s_led_timer, 0);
+}
+
 static void on_frame_received(const uint8_t *data, size_t len, cast_image_format_t fmt)
 {
     const char *ext = (fmt == CAST_FMT_JPEG) ? ".jpg" : ".bin";
@@ -141,6 +172,7 @@ static void on_frame_received(const uint8_t *data, size_t len, cast_image_format
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "[%04d] Received %u bytes -> %s", s_seq, len, path);
         s_seq++;
+        led_blink_3s();
     } else {
         ESP_LOGE(TAG, "Failed to write %s", path);
     }
@@ -198,6 +230,7 @@ void app_main(void)
         return;
     }
 
+    led_init();
     s_seq = find_next_seq(".jpg");
     cast_init_receiver(tp, on_frame_received);
 
