@@ -1,10 +1,37 @@
 menu "App Configuration"
 
+    choice DEVICE_ROLE
+        prompt "Device role"
+        default DEVICE_ROLE_SENDER
+        help
+            Select the role of this device.
+
+        config DEVICE_ROLE_SENDER
+            bool "Sender (capture & transmit)"
+
+        config DEVICE_ROLE_RECEIVER
+            bool "Receiver (receive & save)"
+    endchoice
+
     config CAPTURE_INTERVAL_MS
         int "Capture interval (ms)"
         default 5000
-        range 1000 3600000
+        range 100 3600000
+        depends on DEVICE_ROLE_SENDER
         help
             Interval between image captures in milliseconds.
+
+    config CAST_WIFI_SSID
+        string "WiFi SSID"
+        default "CAST_AP"
+        help
+            SSID for the WiFi network.
+            Sender creates an AP with this name, Receiver connects to it.
+
+    config CAST_WIFI_PASSWORD
+        string "WiFi Password"
+        default "cast1234"
+        help
+            Password for the WiFi network (min 8 chars for WPA2, empty for open).
 
 endmenu
