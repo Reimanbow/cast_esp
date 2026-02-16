@@ -1,18 +1,50 @@
-# xiao_sd_logger
+# cast_esp
 
-XIAO ESP32S3 Sense のカメラで定期的に画像を撮影し、SD カードに連番で保存するロガー。
+ESP32-S3 ベースの画像キャスト（送受信）システム。
+送信側がカメラで撮影した画像を WiFi + TCP 経由で受信側にストリーミングし、両デバイスとも SD カードに保存する。
 
-## 動作
+## 概要
 
-1. SD カード (SPI接続) とカメラ (OV3660) を初期化
-2. ログ出力を SD カード (`/sdcard/log.txt`) にリダイレクト
-3. SD カード上の既存ファイルをスキャンし、連番の続きから保存を開始
-4. 一定間隔 (デフォルト 5秒) で画像を撮影し、`img_0000.jpg`, `img_0001.jpg`, ... と連番で SD カードに保存
+2台の XIAO ESP32S3 Sense を使用し、1台が送信側（カメラ撮影 + 画像送信）、もう1台が受信側（画像受信 + 保存）として動作する。
+デバイスの役割は `menuconfig` で切り替え可能。
+
+```
+Sender (WiFi AP + TCP Server)         Receiver (WiFi STA + TCP Client)
+─────────────────────────────         ──────────────────────────────
+camera_get_image()
+       ↓
+cast_send_frame(tp)                   cast_init_receiver(tp, cb)
+       ↓ チャンク分割                        ↑ reassembler
+tp->send() → TCP send() ──────→ recv_task → s_recv_cb()
+       ↓                                     ↓
+SD カード保存                          SD カード保存
+```
+
+## 設計
+
+### Strategy パターンによるトランスポート抽象化
+
+通信層は `cast_transport_interface_t` (Strategy) として抽象化されている。
+プロトコル層 (`cast_protocol`) はこのインタフェースの関数ポインタ経由でデータを送受信するため、下層が TCP・ESP-NOW・Bluetooth など何であるかを一切意識しない。
+
+```
+┌─────────────────────────────────────┐
+│  main (アプリケーション)              │
+├─────────────────────────────────────┤
+│  cast_protocol (chunker/reassembler)│ ← トランスポートに依存しない
+│    uses cast_transport_interface_t  │
+├─────────────────────────────────────┤
+│  cast_transport_tcp (具象実装)       │ ← 差し替え可能
+│    WiFi AP/STA + TCP               │
+└─────────────────────────────────────┘
+```
+
+トランスポートを差し替える場合は `cast_transport_interface_t` を実装する新コンポーネントを作り、`main.c` の初期化部分を変更するだけでよい。
 
 ## ハードウェア
 
-- [XIAO ESP32S3 Sense](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/)
-- microSD カード (FAT フォーマット)
+- [XIAO ESP32S3 Sense](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/) x 2
+- microSD カード (FAT フォーマット) x 2
 
 ### ピン接続
 
@@ -35,7 +67,7 @@ XIAO ESP32S3 Sense のカメラで定期的に画像を撮影し、SD カード�
 
 ```bash
 git clone <リポジトリURL>
-cd xiao_sd_logger
+cd cast_esp
 
 # 初回のみ: ターゲット設定 + ビルド
 just init chip=esp32s3
@@ -44,58 +76,52 @@ just build
 
 ## ビルド・書き込み
 
+送信側と受信側それぞれで `menuconfig` → ビルド → 書き込みを行う。
+
 ```bash
-# ビルド
+# 1. デバイスの役割を設定
+just menuconfig
+# → App Configuration > Device role で Sender / Receiver を選択
+
+# 2. ビルド
 just build
 
-# 書き込み
+# 3. 書き込み
 just flash
 
-# シリアルモニター
+# 4. シリアルモニター
 just monitor
 
 # ビルド → 書き込み → モニター 一括
 just run
 ```
 
-## 設定の変更
+## 設定項目
 
-撮影間隔などの設定は `just menuconfig` で変更できる。設定値は `sdkconfig` に保存され、git 管理外のためリポジトリを汚さない。
+設定は `just menuconfig` で変更できる。
 
-```bash
-just menuconfig
-```
+### App Configuration
 
-### アプリ設定 (App Configuration)
-
-| 設定項目 | デフォルト | 範囲 |
+| 設定項目 | デフォルト | 説明 |
 |----------|-----------|------|
-| Capture interval (ms) | 5000 | 1000 - 3600000 |
+| Device role | Sender | Sender (撮影・送信) / Receiver (受信・保存) |
+| Capture interval (ms) | 5000 | 撮影間隔 (Sender のみ) |
+| WiFi SSID | CAST_AP | WiFi ネットワーク名 |
+| WiFi Password | cast1234 | WiFi パスワード (8文字未満で Open) |
 
-### カメラ設定 (Component config > Camera Driver)
+### Camera Driver
 
 | 設定項目 | デフォルト | 選択肢 |
 |----------|-----------|--------|
 | Pixel format | JPEG | JPEG / RGB565 / Grayscale |
-| Frame size | VGA (640x480) | 96x96 / QVGA (320x240) / VGA (640x480) / SVGA (800x600) / XGA (1024x768) / SXGA (1280x1024) / UXGA (1600x1200) |
-| JPEG quality | 12 | 0 - 63 (低いほど高画質・大サイズ、JPEG 選択時のみ) |
+| Frame size | VGA (640x480) | 96x96 / QVGA / VGA / SVGA / XGA / SXGA / UXGA |
+| JPEG quality | 12 | 0-63 (低いほど高画質、JPEG 時のみ) |
 
-ピクセルフォーマットに応じて保存形式が変わる:
+### Cast Protocol
 
-| Pixel format | 拡張子 | 形式 |
-|-------------|--------|------|
-| JPEG | `.jpg` | JPEG (ヘッダ内蔵) |
-| RGB565 | `.bmp` | BMP (RGB565 BI_BITFIELDS) |
-| Grayscale | `.pgm` | PGM (P5 binary) |
-
-### システム設定
-
-| 設定項目 | 場所 | デフォルト |
-|----------|------|-----------|
-| PSRAM | Component config > ESP PSRAM | 有効 (Octal Mode) |
-| FAT LFN | Component config > FAT Filesystem support > Long filename support | Heap |
-
-初回ビルド時に `sdkconfig` が存在しない場合、`sdkconfig.defaults` の値が適用される。
+| 設定項目 | デフォルト | 説明 |
+|----------|-----------|------|
+| Enable detailed logging | off | プロトコル層の詳細ログ |
 
 ## コマンド一覧
 
@@ -124,33 +150,44 @@ just flash baud=921600
 just monitor baud=9600
 ```
 
+## プロジェクト構成
+
+```
+.
+├── Justfile                         # ビルド・書き込み等のコマンド定義
+├── CMakeLists.txt
+├── sdkconfig.defaults
+├── docs/
+│   └── wifi_tcp_transport.md        # WiFi + TCP 構成の詳細
+├── main/
+│   ├── CMakeLists.txt
+│   ├── Kconfig.projbuild            # アプリ設定 (役割・WiFi・撮影間隔)
+│   └── main.c                       # エントリポイント (役割別分岐)
+└── components/
+    ├── cast_protocol/               # プロトコル層 (チャンク分割・再構築)
+    │   ├── include/
+    │   │   ├── cast_itransport.h    # トランスポートインタフェース定義
+    │   │   └── cast_protocol.h
+    │   └── src/
+    │       ├── cast_chunker.c       # 画像→チャンク分割
+    │       └── cast_reassembler.c   # チャンク→画像再構築
+    ├── cast_transport_tcp/          # TCP トランスポート実装
+    │   ├── include/
+    │   │   └── cast_transport_tcp.h
+    │   └── cast_transport_tcp.c     # WiFi AP/STA + TCP server/client
+    ├── camera_driver/               # カメラドライバ
+    │   ├── Kconfig
+    │   ├── include/
+    │   │   └── camera_driver.h
+    │   └── camera_driver.c
+    └── sdcard_driver/               # SD カード (SPI) ドライバ
+        ├── include/
+        │   └── sdcard_driver.h
+        └── sdcard_driver.c
+```
+
 ## VS Code で補完を有効にする
 
 VS Code の **Dev Containers** 拡張をインストールし、コマンドパレットから `Dev Containers: Reopen in Container` を実行する。ESP-IDF のヘッダーが解決され、補完・定義ジャンプが有効になる。
 
 ビルド・書き込み・モニターはホスト側のターミナルで `just` を使う。
-
-## プロジェクト構成
-
-```
-.
-├── Justfile                    # ビルド・書き込み等のコマンド定義
-├── CMakeLists.txt              # プロジェクトの CMake 設定
-├── sdkconfig.defaults          # デフォルトの SDK 設定
-├── .clang-format               # コードフォーマット設定
-├── main/
-│   ├── CMakeLists.txt
-│   ├── Kconfig.projbuild       # menuconfig のアプリ設定定義
-│   └── xiao_sd_logger.c        # エントリポイント (app_main)
-└── components/
-    ├── sdcard_driver/           # SD カード (SPI) ドライバ
-    │   ├── include/
-    │   │   └── sdcard_driver.h
-    │   └── sdcard_driver.c
-    └── camera_driver/           # カメラドライバ
-        ├── Kconfig                # menuconfig のカメラ設定定義
-        ├── include/
-        │   ├── camera_driver.h
-        │   └── xiao_esp32s3_camera_config.h
-        └── camera_driver.c
-```
