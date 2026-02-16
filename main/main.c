@@ -117,7 +117,30 @@ static void sender_loop(cast_transport_interface_t *tp)
         }
 
         /* TCP で送信 */
-        ret = cast_send_frame(img_buf, img_size, CAST_FMT_JPEG, tp);
+#if defined(CONFIG_CAMERA_PIXEL_FORMAT_JPEG)
+        cast_image_format_t fmt = CAST_FMT_JPEG;
+#elif defined(CONFIG_CAMERA_PIXEL_FORMAT_RGB565)
+        cast_image_format_t fmt = CAST_FMT_RGB565;
+#elif defined(CONFIG_CAMERA_PIXEL_FORMAT_GRAYSCALE)
+        cast_image_format_t fmt = CAST_FMT_GRAYSCALE;
+#endif
+
+#if defined(CONFIG_CAMERA_FRAME_SIZE_96X96)
+        uint16_t w = 96,  h = 96;
+#elif defined(CONFIG_CAMERA_FRAME_SIZE_QVGA)
+        uint16_t w = 320, h = 240;
+#elif defined(CONFIG_CAMERA_FRAME_SIZE_VGA)
+        uint16_t w = 640, h = 480;
+#elif defined(CONFIG_CAMERA_FRAME_SIZE_SVGA)
+        uint16_t w = 800, h = 600;
+#elif defined(CONFIG_CAMERA_FRAME_SIZE_XGA)
+        uint16_t w = 1024, h = 768;
+#elif defined(CONFIG_CAMERA_FRAME_SIZE_SXGA)
+        uint16_t w = 1280, h = 1024;
+#elif defined(CONFIG_CAMERA_FRAME_SIZE_UXGA)
+        uint16_t w = 1600, h = 1200;
+#endif
+        ret = cast_send_frame(img_buf, img_size, fmt, w, h, tp);
         if (ret == ESP_OK) {
             ESP_LOGI(TAG, "[%04d] Sent %u bytes", s_seq, img_size);
         } else {
@@ -162,15 +185,23 @@ static void led_blink_3s(void)
     xTimerReset(s_led_timer, 0);
 }
 
-static void on_frame_received(const uint8_t *data, size_t len, cast_image_format_t fmt)
+static void on_frame_received(const uint8_t *data, size_t len, cast_image_format_t fmt, uint16_t width, uint16_t height)
 {
-    const char *ext = (fmt == CAST_FMT_JPEG) ? ".jpg" : ".bin";
+    const char *ext;
+    switch (fmt) {
+    case CAST_FMT_JPEG:      ext = ".jpg"; break;
+    case CAST_FMT_RGB565:    ext = ".bmp"; break;
+    case CAST_FMT_GRAYSCALE: ext = ".pgm"; break;
+    default:                 ext = ".bin"; break;
+    }
     char path[48];
     snprintf(path, sizeof(path), "/sdcard/img_%04d%s", s_seq, ext);
 
+    ESP_LOGI(TAG, "[%04d] fmt=%d %ux%u %u bytes", s_seq, fmt, width, height, len);
+
     esp_err_t ret = sdcard_write(path, data, len);
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "[%04d] Received %u bytes -> %s", s_seq, len, path);
+        ESP_LOGI(TAG, "[%04d] Saved -> %s", s_seq, path);
         s_seq++;
         led_blink_3s();
     } else {
